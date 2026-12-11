@@ -1,0 +1,5 @@
+{
+	"extends": "./tsconfig.base.json",
+	"compilerOptions": { "lib": ["ES2022", "WebWorker"] },
+	"include": ["src/worklets", "src/protocol.ts", "src/types/worklet.d.ts"]
+}

@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+	<head>
+		<meta charset="utf-8" />
+		<meta
+			name="viewport"
+			content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no" />
+		<meta name="application-name" content="{{title}}" />
+		<meta name="apple-mobile-web-app-title" content="{{title}}" />
+		<link rel="icon" href="favicon.ico" />
+		<link rel="preload" href="inter.woff2" as="font" type="font/woff2" crossorigin />
+		<title>{{title}}</title>
+		<style>
+			@font-face {
+				font-family: 'Inter';
+				src: url(inter.woff2) format('woff2');
+				font-weight: 100 900;
+				font-style: normal;
+				font-display: swap;
+			}
+			:root {
+				--surface-raised: #212121;
+				--surface-secondary: #383838;
+				--text-title: #ffffffeb;
+				--text-strong: #ffffffcc;
+				--text-default: #ffffffb8;
+				--text-weak: #ffffff80;
+				--text-muted: #ffffff3d;
+				--icon-title: #e0e0e0;
+				--icon-default: #9e9e9e;
+				--state-hover: #ffffff14;
+				--state-pressed: #ffffff29;
+				--fill-primary: #118af3;
+				--fill-primary-hover: #2d9bf8;
+				--border-default: #ffffff18;
+				--accent: #118af3;
+				--negative: #f15555;
+				--positive: #25b134;
+				--shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.4);
+				--font: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+			}
+			:root[data-theme='light'] {
+				--surface-raised: #ffffff;
+				--surface-secondary: #f3f4f6;
+				--text-title: #171717;
+				--text-strong: #262626;
+				--text-default: #404040;
+				--text-weak: #737373;
+				--text-muted: #a3a3a3;
+				--icon-title: #171717;
+				--icon-default: #525252;
+				--state-hover: #0000000f;
+				--state-pressed: #0000001f;
+				--border-default: #00000014;
+			}
+			html,
+			body {
+				margin: 0;
+				height: 100%;
+				background: #000;
+				overflow: hidden;
+				overscroll-behavior: none;
+				font-family: var(--font);
+			}
+			body {
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				-webkit-font-smoothing: antialiased;
+			}
+			#surface {
+				position: relative;
+				outline: none;
+				touch-action: none;
+			}
+			#screen,
+			#video-present {
+				position: absolute;
+				inset: 0;
+				width: 100%;
+				height: 100%;
+				display: block;
+				pointer-events: none;
+			}
+			#video-present {
+				object-fit: fill;
+			}
+			#kbd {
+				position: fixed;
+				left: 0;
+				bottom: 0;
+				width: 1px;
+				height: 1px;
+				opacity: 0.01;
+				border: 0;
+				padding: 0;
+				resize: none;
+				pointer-events: none;
+				font-size: 16px;
+			}
+			#status {
+				position: fixed;
+				inset: 0;
+				display: flex;
+				align-items: center;
+				justify-content: center;
+				padding: 0 24px;
+				text-align: center;
+				color: var(--text-weak);
+				font: 500 14px/20px var(--font);
+				pointer-events: none;
+				z-index: 2;
+			}
+			#stats {
+				position: fixed;
+				top: 8px;
+				left: 8px;
+				padding: 6px 10px;
+				background: rgba(0, 0, 0, 0.72);
+				color: #b8f7c4;
+				font: 12px/1.4 ui-monospace, Menlo, monospace;
+				white-space: pre;
+				border-radius: 8px;
+				pointer-events: none;
+				display: none;
+				z-index: 3;
+			}
+			/* Auth / Click Approval Modal */
+			#auth-overlay {
+				position: fixed;
+				inset: 0;
+				z-index: 10;
+				display: none;
+				align-items: center;
+				justify-content: center;
+				background: rgba(0, 0, 0, 0.68);
+				backdrop-filter: blur(8px);
+				padding: 16px;
+			}
+			#auth-overlay.open {
+				display: flex;
+			}
+			.auth-card {
+				width: min(380px, 100%);
+				background: var(--surface-raised);
+				border: 1px solid var(--border-default);
+				border-radius: 16px;
+				padding: 20px;
+				box-shadow: var(--shadow-lg);
+				color: var(--text-default);
+				display: flex;
+				flex-direction: column;
+				gap: 14px;
+			}
+			.auth-header {
+				display: flex;
+				align-items: center;
+				gap: 10px;
+			}
+			.auth-header h2 {
+				margin: 0;
+				font-size: 16px;
+				font-weight: 600;
+				color: var(--text-title);
+			}
+			.spinner {
+				width: 18px;
+				height: 18px;
+				border: 2px solid var(--border-default);
+				border-top-color: var(--accent);
+				border-radius: 50%;
+				animation: spin 0.8s linear infinite;
+				flex: none;
+			}
+			@keyframes spin {
+				to {
+					transform: rotate(360deg);
+				}
+			}
+			.auth-desc {
+				margin: 0;
+				font-size: 13px;
+				line-height: 1.45;
+				color: var(--text-weak);
+			}
+			.auth-err {
+				font-size: 12.5px;
+				color: var(--negative);
+				background: color-mix(in srgb, var(--negative) 12%, transparent);
+				padding: 8px 10px;
+				border-radius: 8px;
+			}
+			.auth-form {
+				display: flex;
+				flex-direction: column;
+				gap: 10px;
+			}
+			.auth-input {
+				height: 36px;
+				padding: 0 12px;
+				border-radius: 10px;
+				border: 1px solid var(--border-default);
+				background: var(--surface-secondary);
+				color: var(--text-title);
+				font: 14px var(--font);
+				outline: none;
+			}
+			.auth-input:focus {
+				border-color: var(--accent);
+			}
+			.auth-actions {
+				display: flex;
+				justify-content: flex-end;
+				gap: 8px;
+			}
+			.btn {
+				height: 32px;
+				padding: 0 12px;
+				border-radius: 8px;
+				border: 1px solid var(--border-default);
+				background: var(--surface-secondary);
+				color: var(--text-default);
+				font: 500 13px var(--font);
+				cursor: pointer;
+				display: inline-flex;
+				align-items: center;
+				justify-content: center;
+				gap: 6px;
+			}
+			.btn:hover {
+				background: var(--state-hover);
+			}
+			.btn.primary {
+				background: var(--fill-primary);
+				border-color: transparent;
+				color: #fff;
+			}
+			.btn.primary:hover {
+				background: var(--fill-primary-hover);
+			}
+			/* Floating Toolbar */
+			#tools {
+				position: fixed;
+				top: 8px;
+				right: 8px;
+				z-index: 5;
+				display: flex;
+				align-items: center;
+				gap: 4px;
+				padding: 4px;
+				background: color-mix(in srgb, var(--surface-raised) 90%, transparent);
+				border: 1px solid var(--border-default);
+				border-radius: 12px;
+				box-shadow: var(--shadow-lg);
+				backdrop-filter: blur(20px);
+				opacity: 0;
+				pointer-events: none;
+				transition: opacity 0.15s ease;
+			}
+			#tools.show {
+				opacity: 1;
+				pointer-events: auto;
+			}
+			.ib {
+				height: 28px;
+				min-width: 28px;
+				padding: 0 8px;
+				border: 0;
+				border-radius: 8px;
+				background: transparent;
+				color: var(--text-default);
+				font: 500 12px var(--font);
+				cursor: pointer;
+				display: inline-flex;
+				align-items: center;
+				gap: 4px;
+			}
+			.ib:hover {
+				background: var(--state-hover);
+				color: var(--text-title);
+			}
+			.ib.on {
+				background: var(--state-pressed);
+				color: var(--text-title);
+			}
+			#display-select {
+				height: 28px;
+				border: 1px solid var(--border-default);
+				border-radius: 8px;
+				background: var(--surface-secondary);
+				color: var(--text-default);
+				font: 500 12px var(--font);
+				padding: 0 6px;
+			}
+			#ro-badge {
+				padding: 2px 8px;
+				border-radius: 6px;
+				background: color-mix(in srgb, var(--accent) 18%, transparent);
+				color: var(--text-title);
+				font: 500 11px var(--font);
+			}
+			/* Files Drawer */
+			#files {
+				position: fixed;
+				top: 48px;
+				right: 8px;
+				bottom: 8px;
+				width: min(360px, calc(100vw - 16px));
+				z-index: 6;
+				display: none;
+				flex-direction: column;
+				background: var(--surface-raised);
+				border: 1px solid var(--border-default);
+				border-radius: 14px;
+				box-shadow: var(--shadow-lg);
+				color: var(--text-default);
+				overflow: hidden;
+			}
+			#files.open {
+				display: flex;
+			}
+			#files header {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 10px 12px;
+				border-bottom: 1px solid var(--border-default);
+			}
+			#files header h3 {
+				flex: 1;
+				margin: 0;
+				font-size: 13px;
+				font-weight: 600;
+				color: var(--text-title);
+			}
+			#files-crumbs {
+				display: flex;
+				flex-wrap: wrap;
+				gap: 4px;
+				padding: 8px 12px;
+				font-size: 12px;
+				border-bottom: 1px solid var(--border-default);
+			}
+			#files-crumbs a {
+				color: var(--accent);
+				cursor: pointer;
+				text-decoration: none;
+			}
+			#files-list {
+				flex: 1;
+				overflow-y: auto;
+				padding: 6px;
+			}
+			.f-row {
+				display: flex;
+				align-items: center;
+				gap: 8px;
+				padding: 7px 8px;
+				border-radius: 8px;
+				font-size: 13px;
+				cursor: pointer;
+			}
+			.f-row:hover {
+				background: var(--state-hover);
+			}
+			.f-name {
+				flex: 1;
+				min-width: 0;
+				overflow: hidden;
+				text-overflow: ellipsis;
+				white-space: nowrap;
+			}
+			.f-meta {
+				font-size: 11.5px;
+				color: var(--text-weak);
+				white-space: nowrap;
+			}
+			.f-empty {
+				padding: 32px 16px;
+				text-align: center;
+				color: var(--text-weak);
+				font-size: 13px;
+			}
+		</style>
+	</head>
+	<body>
+		<div id="surface" tabindex="0">
+			<canvas id="screen"></canvas>
+			<video id="video-present" autoplay muted playsinline hidden></video>
+		</div>
+		<textarea id="kbd" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+		<div id="status"></div>
+		<div id="stats"></div>
+
+		<div id="auth-overlay">
+			<div class="auth-card">
+				<div class="auth-header">
+					<div id="auth-spinner" class="spinner" hidden></div>
+					<h2 id="auth-title"></h2>
+				</div>
+				<p id="auth-desc" class="auth-desc"></p>
+				<div id="auth-err" class="auth-err" hidden></div>
+				<form id="auth-form" class="auth-form" hidden>
+					<input id="auth-input" class="auth-input" autocomplete="off" />
+					<div class="auth-actions">
+						<button id="auth-cancel-form" type="button" class="btn"></button>
+						<button id="auth-submit" type="submit" class="btn primary"></button>
+					</div>
+				</form>
+				<div id="auth-wait-actions" class="auth-actions" hidden>
+					<button id="auth-cancel-wait" type="button" class="btn"></button>
+				</div>
+			</div>
+		</div>
+
+		<div id="tools">
+			<span id="ro-badge" hidden></span>
+			<select id="display-select" hidden></select>
+			<button id="cad-btn" type="button" class="ib" hidden>Ctrl+Alt+Del</button>
+			<button id="audio-btn" type="button" class="ib" hidden></button>
+			<button id="files-btn" type="button" class="ib" hidden></button>
+			<button id="stats-btn" type="button" class="ib">Stats</button>
+			<button id="fs-btn" type="button" class="ib">Fullscreen</button>
+			<button id="menu-btn" type="button" class="ib" hidden>Menu</button>
+		</div>
+
+		<aside id="files">
+			<header>
+				<h3 id="files-title"></h3>
+				<button id="files-upload-btn" type="button" class="btn primary" hidden></button>
+				<input id="files-input" type="file" multiple hidden />
+				<button id="files-close" type="button" class="ib">✕</button>
+			</header>
+			<div id="files-crumbs"></div>
+			<div id="files-list"></div>
+		</aside>
+
+		<script src="client.js"></script>
+	</body>
+</html>

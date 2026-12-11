@@ -1,0 +1,36 @@
+# Systemd unit for molcajete-rustdesk.
+#
+# Install:
+#   sudo useradd --system --home-dir /nonexistent --shell /usr/sbin/nologin molcajete || true
+#   sudo install -d -o molcajete -g molcajete /etc/molcajete
+#   sudo install -m 755 molcajete-rustdesk /usr/local/bin/molcajete-rustdesk
+#   openssl rand -hex 32 | sudo tee /etc/molcajete/rustdesk.key >/dev/null
+#   sudo chown molcajete:molcajete /etc/molcajete/rustdesk.key
+#   sudo chmod 600 /etc/molcajete/rustdesk.key
+#   echo MOLCAJETE_RUSTDESK_SHARED_SECRET_FILE=/etc/molcajete/rustdesk.key | sudo tee -a /etc/molcajete/rustdesk.env >/dev/null
+#   sudo install -m 644 deploy/systemd/molcajete-rustdesk.service /etc/systemd/system/molcajete-rustdesk.service
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now molcajete-rustdesk
+
+[Unit]
+Description=molcajete RustDesk external protocol plugin
+Documentation=https://github.com/molcajete-dev/molcajete-rustdesk#readme
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=molcajete
+Group=molcajete
+WorkingDirectory=/etc/molcajete
+EnvironmentFile=-/etc/molcajete/rustdesk.env
+ExecStart=/usr/local/bin/molcajete-rustdesk
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

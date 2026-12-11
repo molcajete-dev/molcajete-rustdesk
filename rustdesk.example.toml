@@ -1,0 +1,20 @@
+# Example configuration for molcajete-rustdesk.
+#
+# CLI flags and environment variables (MOLCAJETE_RUSTDESK_*) override values
+# set here. Send SIGHUP (`pkill -HUP -x molcajete-rustdesk`) to toggle
+# `profiling` at runtime without dropping sessions.
+
+listen = "127.0.0.1:4834"
+# Required, here or as --shared-secret-file / MOLCAJETE_RUSTDESK_SHARED_SECRET_FILE:
+# the secret that molcajete-gateway has for this plugin.
+# shared_secret_file = "/opt/homebrew/etc/molcajete/rustdesk.key"
+
+# Optional defaults used when a connection leaves rendezvous/relay/key blank:
+# default_rendezvous_server = "hbbs.example.com:21116"
+# default_relay_server = "hbbr.example.com:21117"
+# default_server_public_key = ""
+
+log_level = "info"
+# log_format = "json"
+# telemetry_listen = "127.0.0.1:9104"
+# profiling = false
