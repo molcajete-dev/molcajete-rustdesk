@@ -318,6 +318,8 @@ mod profiling {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;
 
+    use axum::Router;
+
     pub(super) fn is_supported() -> bool {
         false
     }
