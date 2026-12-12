@@ -45,7 +45,40 @@ MOLCAJETE_PLUGINS=rustdesk=http://127.0.0.1:4834
 MOLCAJETE_PLUGIN_RUSTDESK_SHARED_SECRET_FILE=/etc/molcajete/rustdesk.key
 ```
 
-## Running
+## Prebuilt Releases
+
+Prebuilt multi-arch container images (`linux/amd64`, `linux/arm64`) and native archives (`linux/x86_64`, `linux/aarch64`, `macos/aarch64`, `windows/x86_64`) are published on [GitHub Releases](https://github.com/molcajete-dev/molcajete-rustdesk/releases).
+
+### Docker
+
+```sh
+openssl rand -hex 32 | sudo tee /etc/molcajete/rustdesk.key >/dev/null
+docker run -d --name molcajete-rustdesk -p 4834:4834 \
+  -e MOLCAJETE_RUSTDESK_SHARED_SECRET_FILE=/etc/molcajete/rustdesk.key \
+  -v /etc/molcajete/rustdesk.key:/etc/molcajete/rustdesk.key:ro \
+  ghcr.io/molcajete-dev/molcajete-rustdesk:0.3.0
+```
+
+### Homebrew (macOS / Linux)
+
+```sh
+brew install molcajete-dev/tap/molcajete-rustdesk
+brew services start molcajete-rustdesk
+```
+
+### Scoop (Windows)
+
+```powershell
+scoop bucket add molcajete https://github.com/molcajete-dev/scoop-bucket
+scoop install molcajete-rustdesk
+run-rustdesk.ps1
+```
+
+### GitHub Releases Archives (Linux systemd / Windows)
+
+Download the archive for your platform from [Releases](https://github.com/molcajete-dev/molcajete-rustdesk/releases), verify against `SHA256SUMS.txt`, and install using the bundled [systemd unit](deploy/systemd/molcajete-rustdesk.service) or [Windows helper script](deploy/windows/run-rustdesk.ps1).
+
+## Running from Source
 
 ```sh
 # 1. Build embedded web player
@@ -81,11 +114,13 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-## Local Testing with Containerized `hbbs` / `hbbr`
+## Local Testing with Containerized `hbbs` / `hbbr` and RustDesk 1.5.5 Host
 
 ```sh
 docker compose -f docker/compose.yml up -d
 ```
+
+Starts OSS `hbbr`, `hbbs`, a headless Xvfb RustDesk 1.5.5 test host (`docker/rustdesk-test`, exposed on `127.0.0.1:21128`), and `molcajete-rustdesk` (`127.0.0.1:4834`).
 
 ## License
 
