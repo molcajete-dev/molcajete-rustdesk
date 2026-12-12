@@ -61,6 +61,7 @@ struct MockHostState {
     host_signing_key: Option<SigningKey>,
     click_accept_delay: Option<Duration>,
     emit_media_on_login: bool,
+    emit_initial_dir_on_file_transfer: bool,
     recorded_msgs: Arc<Mutex<Vec<Message>>>,
     seen_trusted_tokens: Arc<Mutex<Vec<Vec<u8>>>>,
     files: Arc<Mutex<HashMap<String, Vec<u8>>>>,
@@ -83,6 +84,7 @@ impl MockHostState {
             host_signing_key: None,
             click_accept_delay: None,
             emit_media_on_login: true,
+            emit_initial_dir_on_file_transfer: false,
             recorded_msgs: Arc::new(Mutex::new(Vec::new())),
             seen_trusted_tokens: Arc::new(Mutex::new(Vec::new())),
             files: Arc::new(Mutex::new(files)),
@@ -588,6 +590,24 @@ async fn handle_mock_peer_conn(
                         if state.emit_media_on_login && !is_file_transfer {
                             emit_mock_media(&mut framed, &mut cipher).await;
                         }
+                        if state.emit_initial_dir_on_file_transfer && is_file_transfer {
+                            let initial_dir = Message {
+                                union: Some(message::Union::FileResponse(FileResponse {
+                                    union: Some(file_response::Union::Dir(FileDirectory {
+                                        id: 0,
+                                        path: "/home/rustdesk".to_string(),
+                                        entries: vec![FileEntry {
+                                            entry_type: FileType::Dir as i32,
+                                            name: "Downloads".to_string(),
+                                            is_hidden: false,
+                                            size: 0,
+                                            modified_time: 1_700_000_000,
+                                        }],
+                                    })),
+                                })),
+                            };
+                            let _ = send_mock_msg(&mut framed, &mut cipher, &initial_dir).await;
+                        }
                     }
                     Some(message::Union::Auth2fa(tfa)) if awaiting_2fa && !authorized => {
                         if state.totp_code.as_deref() == Some(tfa.code.as_str()) {
@@ -688,7 +708,15 @@ async fn handle_mock_peer_conn(
                                 }
                             }
                             Some(file_action::Union::Receive(r)) => {
-                                let name = r.files.first().map(|f| f.name.clone()).unwrap_or_default();
+                                let name = r
+                                    .files
+                                    .first()
+                                    .map(|f| f.name.as_str())
+                                    .filter(|s| !s.is_empty())
+                                    .unwrap_or_else(|| {
+                                        r.path.rsplit(['/', '\\']).next().unwrap_or(&r.path)
+                                    })
+                                    .to_string();
                                 active_upload = Some((r.id, name, Vec::new()));
                             }
                             _ => {}
@@ -1499,5 +1527,268 @@ async fn policy_and_file_transfer_endpoints_work_end_to_end() {
             .get("uploaded.bin")
             .map(Vec::as_slice),
         Some(&b"uploaded-payload-123"[..])
+    );
+}
+
+#[tokio::test]
+async fn direct_ip_hostname_sends_resolved_numeric_socket_addr_in_login_username() {
+    let mut host = (*MockHostState::new("127.0.0.1", MockApproveMode::Password)).clone();
+    host.permanent_password = Some("host-pw".into());
+    let host = Arc::new(host);
+    let host_addr = spawn_mock_direct_host(Arc::clone(&host)).await;
+
+    let (plugin_addr, state) = spawn_plugin_server("sec-dns").await;
+    let router = build_router(state);
+
+    let (status, sess) = post_json(
+        &router,
+        "sec-dns",
+        "/internal/sessions",
+        json!({
+            "sessionId": "s-hostname",
+            "user": { "id": "u1", "username": "alice" },
+            "connection": {
+                "id": "conn-hostname",
+                "name": "Localhost Target",
+                "protocol": "rustdesk",
+                "parameters": {
+                    "target": format!("localhost:{}", host_addr.port()),
+                    "password": "host-pw"
+                }
+            }
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let tok = sess["token"].as_str().unwrap();
+
+    let (mut ws, _) = connect_async(format!("ws://{plugin_addr}/ws?session={tok}"))
+        .await
+        .unwrap();
+    loop {
+        if let TungMsg::Text(t) = ws.next().await.unwrap().unwrap() {
+            let v: Value = serde_json::from_str(&t).unwrap();
+            if v["t"] == "hello" {
+                break;
+            }
+        }
+    }
+    ws.close(None).await.unwrap();
+
+    let recorded = host.recorded_msgs.lock().await;
+    let login = recorded
+        .iter()
+        .find_map(|m| match &m.union {
+            Some(message::Union::LoginRequest(lr)) => Some(lr),
+            _ => None,
+        })
+        .expect("LoginRequest recorded");
+    let parsed: SocketAddr = login
+        .username
+        .parse()
+        .expect("LoginRequest.username must be numeric SocketAddr");
+    assert_eq!(parsed.port(), host_addr.port());
+}
+
+#[tokio::test]
+async fn oss_hbbs_uses_server_public_key_as_licence_without_key_exchange_stall() {
+    let mut host = (*MockHostState::new("oss-peer-1", MockApproveMode::Password)).clone();
+    host.permanent_password = Some("oss-pw".into());
+    let host_sk = SigningKey::from_bytes(&[0x31u8; 32]);
+    let rs_sk = SigningKey::from_bytes(&[0x41u8; 32]);
+    let expected_key_b64 = STANDARD.encode(rs_sk.verifying_key().to_bytes());
+    host.host_signing_key = Some(host_sk.clone());
+    let host = Arc::new(host);
+    let host_addr = spawn_mock_e2ee_host(Arc::clone(&host)).await;
+
+    let seen_licences = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_licences_srv = Arc::clone(&seen_licences);
+    let rs_sk_srv = rs_sk.clone();
+    let host_sk_srv = host_sk.clone();
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let hbbs_addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let seen = Arc::clone(&seen_licences_srv);
+            let rs_sk = rs_sk_srv.clone();
+            let host_sk = host_sk_srv.clone();
+            tokio::spawn(async move {
+                let mut framed = Framed::new(stream, RustDeskCodec::new());
+                // OSS hbbs does not push KeyExchange on connect; wait for PunchHoleRequest directly.
+                let Some(Ok(frame)) = framed.next().await else {
+                    return;
+                };
+                let msg = RendezvousMessage::decode(frame).unwrap();
+                if let Some(rendezvous_message::Union::PunchHoleRequest(req)) = msg.union {
+                    seen.lock().await.push(req.licence_key);
+                    let id_pk = IdPk {
+                        id: req.id,
+                        pk: host_sk.verifying_key().to_bytes().to_vec(),
+                        dtls_fingerprint: String::new(),
+                        kx_version: 1,
+                    }
+                    .encode_to_vec();
+                    let resp = RendezvousMessage {
+                        union: Some(rendezvous_message::Union::PunchHoleResponse(
+                            PunchHoleResponse {
+                                socket_addr: AddrMangle::encode(host_addr),
+                                pk: sign_attached(&id_pk, &rs_sk),
+                                failure: 0,
+                                relay_server: String::new(),
+                                union: None,
+                                other_failure: String::new(),
+                                feedback: 0,
+                                is_udp: false,
+                                upnp_port: 0,
+                                socket_addr_v6: Vec::new(),
+                                webrtc_sdp_answer: String::new(),
+                            },
+                        )),
+                    };
+                    let _ = framed.send(Bytes::from(resp.encode_to_vec())).await;
+                }
+            });
+        }
+    });
+
+    let (_, state) = spawn_plugin_server("sec-oss").await;
+    let router = build_router(state);
+    let started = std::time::Instant::now();
+    let (status, resp) = post_json(
+        &router,
+        "sec-oss",
+        "/internal/actions/test-connection",
+        json!({
+            "protocol": "rustdesk",
+            "parameters": {
+                "target": "oss-peer-1",
+                "rendezvous-server": hbbs_addr.to_string(),
+                "server-public-key": expected_key_b64,
+                "password": "oss-pw"
+            }
+        }),
+    )
+    .await;
+    let elapsed = started.elapsed();
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(resp["status"], "completed", "response: {resp}");
+    assert!(
+        elapsed < Duration::from_secs(3),
+        "OSS hbbs took too long ({elapsed:?}), likely stalled waiting for KeyExchange"
+    );
+    assert_eq!(seen_licences.lock().await.as_slice(), &[expected_key_b64]);
+}
+
+#[tokio::test]
+async fn file_client_consumes_unsolicited_initial_dir_and_uploads_single_file_path() {
+    let mut host = (*MockHostState::new("127.0.0.1", MockApproveMode::Password)).clone();
+    host.permanent_password = Some("file-pw".into());
+    host.emit_initial_dir_on_file_transfer = true;
+    let host = Arc::new(host);
+    let host_addr = spawn_mock_direct_host(Arc::clone(&host)).await;
+
+    let (_, state) = spawn_plugin_server("sec-ft").await;
+    let router = build_router(state);
+
+    let (_, sess) = post_json(
+        &router,
+        "sec-ft",
+        "/internal/sessions",
+        json!({
+            "sessionId": "s-ft-unsolicited",
+            "user": { "id": "u1", "username": "alice" },
+            "connection": {
+                "id": "conn-ft",
+                "name": "FT PC",
+                "protocol": "rustdesk",
+                "parameters": {
+                    "target": host_addr.to_string(),
+                    "password": "file-pw"
+                }
+            }
+        }),
+    )
+    .await;
+    let tok = sess["token"].as_str().unwrap();
+
+    // First listing with empty path consumes the unsolicited initial directory.
+    let initial_resp = router
+        .clone()
+        .oneshot(
+            Request::get(format!("/files/list?session={tok}&path="))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(initial_resp.status(), StatusCode::OK);
+    let initial_json: Value =
+        serde_json::from_slice(&initial_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert_eq!(initial_json["path"], "/home/rustdesk");
+    assert_eq!(initial_json["entries"][0]["name"], "Downloads");
+
+    // Subsequent listing sends ReadDir and receives the requested directory.
+    let sub_resp = router
+        .clone()
+        .oneshot(
+            Request::get(format!(
+                "/files/list?session={tok}&path=/home/rustdesk/Downloads"
+            ))
+            .body(Body::empty())
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sub_resp.status(), StatusCode::OK);
+    let sub_json: Value =
+        serde_json::from_slice(&sub_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(sub_json["path"], "/home/rustdesk/Downloads");
+    assert_eq!(sub_json["entries"][0]["name"], "hello.txt");
+
+    // Single-file upload sets FileTransferReceiveRequest.path to the target file and keeps FileEntry.name empty.
+    let ul_resp = router
+        .clone()
+        .oneshot(
+            Request::put(format!(
+                "/files/upload?session={tok}&path=/home/rustdesk/Downloads&name=single.txt"
+            ))
+            .body(Body::from("single-file-body"))
+            .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ul_resp.status(), StatusCode::OK);
+
+    let recorded = host.recorded_msgs.lock().await;
+    let mut saw_file_transfer_login = false;
+    let mut saw_receive = false;
+    for msg in recorded.iter() {
+        match &msg.union {
+            Some(message::Union::LoginRequest(lr))
+                if matches!(lr.union, Some(login_request::Union::FileTransfer(_))) =>
+            {
+                saw_file_transfer_login = true;
+                assert!(
+                    lr.option.is_none(),
+                    "FileTransfer login should not send Remote option"
+                );
+            }
+            Some(message::Union::FileAction(fa)) => {
+                if let Some(file_action::Union::Receive(r)) = &fa.union {
+                    saw_receive = true;
+                    assert_eq!(r.path, "/home/rustdesk/Downloads/single.txt");
+                    assert_eq!(r.files.len(), 1);
+                    assert_eq!(r.files[0].name, "");
+                }
+            }
+            _ => {}
+        }
+    }
+    assert!(saw_file_transfer_login);
+    assert!(saw_receive);
+    assert_eq!(
+        host.files.lock().await.get("single.txt").map(Vec::as_slice),
+        Some(&b"single-file-body"[..])
     );
 }
