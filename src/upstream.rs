@@ -40,6 +40,7 @@ pub const DEFAULT_DIRECT_PORT: u16 = 21118;
 pub const DEFAULT_RENDEZVOUS_PORT: u16 = 21116;
 pub const DEFAULT_RELAY_PORT: u16 = 21117;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+const HBBS_KX_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const PUNCH_DIRECT_TIMEOUT: Duration = Duration::from_secs(3);
 const ACTION_JOB_TTL: Duration = Duration::from_secs(180);
 const CLIENT_VERSION: &str = "1.4.0";
@@ -132,6 +133,7 @@ pub struct UpstreamConfig {
     pub rendezvous_server: Option<String>,
     pub relay_server: Option<String>,
     pub server_public_key: Option<VerifyingKey>,
+    pub server_public_key_raw: Option<String>,
     pub access_token: Option<String>,
     pub approval_mode: ApprovalMode,
     pub force_relay: bool,
@@ -192,11 +194,11 @@ impl UpstreamConfig {
             .or_else(|| defaults.relay_server.clone())
             .map(|h| ensure_port(&h, DEFAULT_RELAY_PORT));
 
-        let server_public_key = match non_empty_param(params.get("server-public-key"))
-            .or_else(|| defaults.server_public_key.clone())
-        {
+        let server_public_key_raw = non_empty_param(params.get("server-public-key"))
+            .or_else(|| defaults.server_public_key.clone());
+        let server_public_key = match server_public_key_raw.as_deref() {
             Some(raw) => Some(
-                parse_public_key_base64(&raw)
+                parse_public_key_base64(raw)
                     .map_err(|e| UpstreamConfigError::InvalidPublicKey(e.to_string()))?,
             ),
             None => None,
@@ -291,6 +293,7 @@ impl UpstreamConfig {
             rendezvous_server,
             relay_server,
             server_public_key,
+            server_public_key_raw,
             access_token,
             approval_mode,
             force_relay,
@@ -312,6 +315,28 @@ impl UpstreamConfig {
             TargetEndpoint::Direct { login_username, .. } => login_username,
             TargetEndpoint::PeerId { peer_id } => peer_id,
         }
+    }
+
+    pub fn login_username_for(&self, remote_addr: Option<SocketAddr>) -> String {
+        match &self.endpoint {
+            TargetEndpoint::Direct { login_username, .. } => {
+                if login_username.parse::<SocketAddr>().is_ok() {
+                    login_username.clone()
+                } else if let Some(addr) = remote_addr {
+                    addr.to_string()
+                } else {
+                    login_username.clone()
+                }
+            }
+            TargetEndpoint::PeerId { peer_id } => peer_id.clone(),
+        }
+    }
+
+    pub fn hbbs_licence_key(&self) -> &str {
+        self.access_token
+            .as_deref()
+            .or(self.server_public_key_raw.as_deref())
+            .unwrap_or("")
     }
 
     pub fn peer_id_label(&self) -> &str {
@@ -409,6 +434,7 @@ pub fn ensure_port(host: &str, default_port: u16) -> String {
 pub struct PeerStream {
     framed: Framed<TcpStream, RustDeskCodec>,
     cipher: Option<StreamCipherState>,
+    remote_addr: Option<SocketAddr>,
 }
 
 pub struct PeerWriter {
@@ -423,11 +449,17 @@ pub struct PeerReader {
 
 impl PeerStream {
     pub fn from_tcp(stream: TcpStream) -> Self {
+        let remote_addr = stream.peer_addr().ok();
         let _ = stream.set_nodelay(true);
         Self {
             framed: Framed::new(stream, RustDeskCodec::new()),
             cipher: None,
+            remote_addr,
         }
+    }
+
+    pub fn remote_addr(&self) -> Option<SocketAddr> {
+        self.remote_addr
     }
 
     pub fn set_cipher(&mut self, cipher: StreamCipherState) {
@@ -568,10 +600,9 @@ async fn connect_via_rendezvous(
     let mut hbbs = PeerStream::from_tcp(hbbs_tcp);
 
     let access_token = cfg.access_token.as_deref().unwrap_or("");
-    if let Some(rs_pk) = cfg.server_public_key.as_ref()
-        && !access_token.is_empty()
-    {
-        secure_hbbs(&mut hbbs, rs_pk).await?;
+    let licence_key = cfg.hbbs_licence_key();
+    if let Some(rs_pk) = cfg.server_public_key.as_ref() {
+        maybe_secure_hbbs(&mut hbbs, rs_pk).await?;
     }
 
     let punch_req = RendezvousMessage {
@@ -579,7 +610,7 @@ async fn connect_via_rendezvous(
             PunchHoleRequest {
                 id: peer_id.to_string(),
                 nat_type: NatType::UnknownNat as i32,
-                licence_key: access_token.to_string(),
+                licence_key: licence_key.to_string(),
                 conn_type: conn_type as i32,
                 token: access_token.to_string(),
                 version: CLIENT_VERSION.to_string(),
@@ -678,6 +709,7 @@ async fn connect_via_rendezvous(
                     peer_id,
                     &chosen_relay,
                     secure_relay,
+                    licence_key,
                     access_token,
                     conn_type,
                     cfg.server_public_key.as_ref(),
@@ -709,7 +741,7 @@ async fn connect_via_rendezvous(
         let mut hbbr = PeerStream::from_tcp(hbbr_tcp);
         let relay_msg = RendezvousMessage {
             union: Some(rendezvous_message::Union::RequestRelay(RequestRelay {
-                licence_key: access_token.to_string(),
+                licence_key: licence_key.to_string(),
                 id: peer_id.to_string(),
                 uuid,
                 conn_type: conn_type as i32,
@@ -740,12 +772,18 @@ fn default_relay_from_hbbs(hbbs: &str) -> String {
     ensure_port(host, DEFAULT_RELAY_PORT)
 }
 
-async fn secure_hbbs(hbbs: &mut PeerStream, rs_pk: &VerifyingKey) -> anyhow::Result<()> {
-    let Some(msg) = hbbs
-        .recv_proto_timeout::<RendezvousMessage>(CONNECT_TIMEOUT)
-        .await?
-    else {
-        bail!("hbbs closed before KeyExchange");
+async fn maybe_secure_hbbs(hbbs: &mut PeerStream, rs_pk: &VerifyingKey) -> anyhow::Result<()> {
+    let msg = match tokio::time::timeout(
+        HBBS_KX_PROBE_TIMEOUT,
+        hbbs.recv_proto::<RendezvousMessage>(),
+    )
+    .await
+    {
+        Ok(res) => match res? {
+            Some(m) => m,
+            None => bail!("hbbs closed before KeyExchange"),
+        },
+        Err(_) => return Ok(()),
     };
     let Some(rendezvous_message::Union::KeyExchange(ex)) = msg.union else {
         bail!("expected KeyExchange from hbbs");
@@ -812,11 +850,13 @@ async fn recv_non_kx_rendezvous(
     bail!("hbbs sent too many KeyExchange frames")
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn request_relay_over_hbbs(
     rendezvous_server: &str,
     peer_id: &str,
     relay_server: &str,
     secure: bool,
+    licence_key: &str,
     access_token: &str,
     conn_type: ConnType,
     server_pk: Option<&VerifyingKey>,
@@ -826,10 +866,8 @@ async fn request_relay_over_hbbs(
         .with_context(|| format!("timed out connecting to hbbs {rendezvous_server} for relay"))?
         .with_context(|| format!("failed to connect to hbbs {rendezvous_server} for relay"))?;
     let mut hbbs = PeerStream::from_tcp(tcp);
-    if let Some(rs_pk) = server_pk
-        && !access_token.is_empty()
-    {
-        secure_hbbs(&mut hbbs, rs_pk).await?;
+    if let Some(rs_pk) = server_pk {
+        maybe_secure_hbbs(&mut hbbs, rs_pk).await?;
     }
 
     let uuid = Uuid::new_v4().to_string();
@@ -840,7 +878,7 @@ async fn request_relay_over_hbbs(
             socket_addr: Vec::new(),
             relay_server: relay_server.to_string(),
             secure,
-            licence_key: access_token.to_string(),
+            licence_key: licence_key.to_string(),
             conn_type: conn_type as i32,
             token: access_token.to_string(),
             switch_code: String::new(),
@@ -990,6 +1028,7 @@ pub fn build_login_request(
     include_trusted_token: bool,
     read_only: bool,
     conn_type: ConnType,
+    remote_addr: Option<SocketAddr>,
 ) -> Message {
     let password_bytes = match password_override.or_else(|| cfg.initial_password()) {
         Some(pw) if !pw.is_empty() => hash_password(pw, &hash.salt, &hash.challenge),
@@ -1070,11 +1109,15 @@ pub fn build_login_request(
 
     Message {
         union: Some(message::Union::LoginRequest(LoginRequest {
-            username: cfg.login_username().to_string(),
+            username: cfg.login_username_for(remote_addr),
             password: password_bytes,
             my_id: cfg.client_id.clone(),
             my_name: "molcajete".to_string(),
-            option: Some(option),
+            option: if conn_type == ConnType::FileTransfer {
+                None
+            } else {
+                Some(option)
+            },
             union,
             video_ack_required: false,
             session_id: 0,
@@ -1220,7 +1263,15 @@ impl PendingActionStore {
             Err(err) => return ActionResponse::failed(format!("Handshake failed: {err}")),
         };
 
-        let login = build_login_request(&cfg, &hash, None, true, true, ConnType::DefaultConn);
+        let login = build_login_request(
+            &cfg,
+            &hash,
+            None,
+            true,
+            true,
+            ConnType::DefaultConn,
+            peer.remote_addr(),
+        );
         if let Err(err) = peer.send_proto(&login).await {
             return ActionResponse::failed(format!("Failed to send login request: {err}"));
         }
@@ -1375,6 +1426,7 @@ pub async fn handle_enroll_trusted_device(
         include_token,
         true,
         ConnType::DefaultConn,
+        peer.remote_addr(),
     );
     if let Err(err) = peer.send_proto(&login).await {
         return ActionResponse::failed(format!("Failed to send login request: {err}"));

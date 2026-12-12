@@ -12,7 +12,7 @@ use serde_json::json;
 
 use crate::crypto::decompress_zstd;
 use crate::proto::message::{
-    FileAction, FileEntry, FileResponse, FileTransferBlock, FileTransferDone,
+    FileAction, FileDirectory, FileEntry, FileResponse, FileTransferBlock, FileTransferDone,
     FileTransferReceiveRequest, FileTransferSendConfirmRequest, FileTransferSendRequest, FileType,
     Message, ReadDir, file_action, file_response, file_transfer_send_confirm_request,
     login_response, message, misc,
@@ -49,6 +49,7 @@ pub struct FileListing {
 pub struct FileClient {
     peer: PeerStream,
     next_id: i32,
+    initial_dir_consumed: bool,
 }
 
 impl std::fmt::Debug for PeerStream {
@@ -74,6 +75,7 @@ impl FileClient {
             true,
             read_only,
             ConnType::FileTransfer,
+            peer.remote_addr(),
         );
         peer.send_proto(&login).await?;
 
@@ -90,7 +92,11 @@ impl FileClient {
             match msg.union {
                 Some(message::Union::LoginResponse(lr)) => match lr.union {
                     Some(login_response::Union::PeerInfo(_)) => {
-                        return Ok(Self { peer, next_id: 1 });
+                        return Ok(Self {
+                            peer,
+                            next_id: 1,
+                            initial_dir_consumed: false,
+                        });
                     }
                     Some(login_response::Union::Error(err)) if err == "No Password Access" => {
                         continue;
@@ -131,6 +137,49 @@ impl FileClient {
     }
 
     pub async fn list_dir(&mut self, path: &str) -> anyhow::Result<FileListing> {
+        // Real RustDesk immediately pushes an unsolicited FileResponse::Dir for the
+        // host's default directory right after LoginResponse(PeerInfo) on a FileTransfer
+        // channel. Consume it if the caller is asking for the default root ("").
+        if !self.initial_dir_consumed && path.is_empty() {
+            let probe_deadline = tokio::time::Instant::now() + Duration::from_millis(400);
+            loop {
+                let remaining =
+                    probe_deadline.saturating_duration_since(tokio::time::Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let msg = match tokio::time::timeout(remaining, self.peer.recv_proto::<Message>())
+                    .await
+                {
+                    Ok(res) => match res? {
+                        Some(msg) => msg,
+                        None => bail!("file transfer channel closed"),
+                    },
+                    Err(_) => break,
+                };
+                match msg.union {
+                    Some(message::Union::FileResponse(fr)) => match fr.union {
+                        Some(file_response::Union::Dir(dir)) => {
+                            self.initial_dir_consumed = true;
+                            return Ok(listing_from_dir(dir));
+                        }
+                        Some(file_response::Union::Error(err)) => {
+                            bail!("{}", err.error);
+                        }
+                        _ => {}
+                    },
+                    Some(message::Union::TestDelay(t)) if !t.from_client => {
+                        self.peer
+                            .send_proto(&Message {
+                                union: Some(message::Union::TestDelay(t)),
+                            })
+                            .await?;
+                    }
+                    _ => {}
+                }
+            }
+        }
+
         let req = Message {
             union: Some(message::Union::FileAction(FileAction {
                 union: Some(file_action::Union::ReadDir(ReadDir {
@@ -141,6 +190,7 @@ impl FileClient {
         };
         self.peer.send_proto(&req).await?;
 
+        let requested_norm = normalize_remote_path(path);
         let deadline = tokio::time::Instant::now() + FILE_OP_TIMEOUT;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
@@ -153,26 +203,16 @@ impl FileClient {
             match msg.union {
                 Some(message::Union::FileResponse(fr)) => match fr.union {
                     Some(file_response::Union::Dir(dir)) => {
-                        let entries = dir
-                            .entries
-                            .into_iter()
-                            .map(|e| {
-                                let is_dir = matches!(
-                                    FileType::try_from(e.entry_type),
-                                    Ok(FileType::Dir | FileType::DirLink | FileType::DirDrive)
-                                );
-                                ListingEntry {
-                                    name: e.name,
-                                    dir: is_dir,
-                                    size: e.size,
-                                    mtime: e.modified_time.saturating_mul(1000),
-                                }
-                            })
-                            .collect();
-                        return Ok(FileListing {
-                            path: dir.path,
-                            entries,
-                        });
+                        let dir_norm = normalize_remote_path(&dir.path);
+                        if !path.is_empty()
+                            && !self.initial_dir_consumed
+                            && dir_norm != requested_norm
+                        {
+                            self.initial_dir_consumed = true;
+                            continue;
+                        }
+                        self.initial_dir_consumed = true;
+                        return Ok(listing_from_dir(dir));
                     }
                     Some(file_response::Union::Error(err)) => {
                         bail!("{}", err.error);
@@ -276,7 +316,9 @@ impl FileClient {
                     path: target_path,
                     files: vec![FileEntry {
                         entry_type: FileType::File as i32,
-                        name: name.to_string(),
+                        // `path` already points at the full target file path; RustDesk joins
+                        // `entry.name` onto `path` whenever `entry.name` is non-empty.
+                        name: String::new(),
                         is_hidden: false,
                         size: data.len() as u64,
                         modified_time: 0,
@@ -288,19 +330,13 @@ impl FileClient {
         };
         self.peer.send_proto(&recv_req).await?;
 
-        for (blk_id, chunk) in data.chunks(UPLOAD_CHUNK_BYTES).enumerate() {
-            let blk = Message {
-                union: Some(message::Union::FileResponse(FileResponse {
-                    union: Some(file_response::Union::Block(FileTransferBlock {
-                        id,
-                        file_num: 0,
-                        data: chunk.to_vec(),
-                        compressed: false,
-                        blk_id: blk_id as u32,
-                    })),
-                })),
-            };
-            self.peer.send_proto(&blk).await?;
+        if data.is_empty() {
+            self.send_upload_block(id, 0, Vec::new()).await?;
+        } else {
+            for (blk_id, chunk) in data.chunks(UPLOAD_CHUNK_BYTES).enumerate() {
+                self.send_upload_block(id, blk_id as u32, chunk.to_vec())
+                    .await?;
+            }
         }
 
         let done = Message {
@@ -339,6 +375,53 @@ impl FileClient {
                 _ => {}
             }
         }
+    }
+
+    async fn send_upload_block(
+        &mut self,
+        id: i32,
+        blk_id: u32,
+        data: Vec<u8>,
+    ) -> anyhow::Result<()> {
+        let blk = Message {
+            union: Some(message::Union::FileResponse(FileResponse {
+                union: Some(file_response::Union::Block(FileTransferBlock {
+                    id,
+                    file_num: 0,
+                    data,
+                    compressed: false,
+                    blk_id,
+                })),
+            })),
+        };
+        self.peer.send_proto(&blk).await
+    }
+}
+
+fn normalize_remote_path(path: &str) -> &str {
+    path.trim_end_matches(['/', '\\'])
+}
+
+fn listing_from_dir(dir: FileDirectory) -> FileListing {
+    let entries = dir
+        .entries
+        .into_iter()
+        .map(|e| {
+            let is_dir = matches!(
+                FileType::try_from(e.entry_type),
+                Ok(FileType::Dir | FileType::DirLink | FileType::DirDrive)
+            );
+            ListingEntry {
+                name: e.name,
+                dir: is_dir,
+                size: e.size,
+                mtime: e.modified_time.saturating_mul(1000),
+            }
+        })
+        .collect();
+    FileListing {
+        path: dir.path,
+        entries,
     }
 }
 
