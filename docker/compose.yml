@@ -1,7 +1,18 @@
+name: molcajete-rustdesk
+
 services:
+  hbbr:
+    image: rustdesk/rustdesk-server:latest
+    command: hbbr
+    ports:
+      - "127.0.0.1:21117:21117"
+      - "127.0.0.1:21119:21119"
+    volumes:
+      - rustdesk-data:/root
+
   hbbs:
     image: rustdesk/rustdesk-server:latest
-    command: hbbs -r 127.0.0.1:21117
+    command: hbbs -r hbbr:21117
     ports:
       - "127.0.0.1:21115:21115"
       - "127.0.0.1:21116:21116"
@@ -12,14 +23,22 @@ services:
     depends_on:
       - hbbr
 
-  hbbr:
-    image: rustdesk/rustdesk-server:latest
-    command: hbbr
+  rustdesk-test:
+    build:
+      context: ./rustdesk-test
     ports:
-      - "127.0.0.1:21117:21117"
-      - "127.0.0.1:21119:21119"
+      - "127.0.0.1:21128:21118/tcp"
+    environment:
+      RUSTDESK_PASSWORD: ${RUSTDESK_PASSWORD:-rustdesk-test-pass}
+      RUSTDESK_RENDEZVOUS_SERVER: hbbs
+      RUSTDESK_RELAY_SERVER: hbbr
+      RUSTDESK_KEY_FILE: /hbbs-data/id_ed25519.pub
     volumes:
-      - rustdesk-data:/root
+      - rustdesk-data:/hbbs-data:ro
+    depends_on:
+      - hbbs
+      - hbbr
+    shm_size: "256m"
 
 volumes:
   rustdesk-data:

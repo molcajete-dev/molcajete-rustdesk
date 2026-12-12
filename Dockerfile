@@ -9,8 +9,8 @@ ARG BUN_VERSION=1.4.0
 # ---------------------------------------------------------------------------
 FROM oven/bun:${BUN_VERSION} AS web-build
 WORKDIR /src/web
-COPY web/package.json ./
-RUN bun install
+COPY web/package.json web/bun.lock ./
+RUN bun install --frozen-lockfile
 COPY web/ ./
 RUN set -eux; \
     bun run typecheck; \
@@ -28,7 +28,7 @@ COPY --from=web-build /out/web /src/web/dist
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/target \
     set -eux; \
-    cargo build --profile "${CARGO_PROFILE}"; \
+    cargo build --locked --profile "${CARGO_PROFILE}"; \
     mkdir -p /out/bin; \
     cp "target/${CARGO_PROFILE}/molcajete-rustdesk" /out/bin/; \
     chmod -R a+rX /out
