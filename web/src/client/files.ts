@@ -33,9 +33,6 @@ export function createFiles(app: App) {
 	let currentPath = '';
 	let cfg: FilesConfig = { upload: false, download: false };
 
-	titleEl.textContent = t('filesTitle');
-	uploadBtn.textContent = t('upload');
-
 	const apiUrl = (op: string, q: Record<string, string>) => {
 		const params = new URLSearchParams(app.session ? { ...q, session: app.session } : q);
 		return `../files/${op}?${params.toString()}`;
@@ -64,6 +61,13 @@ export function createFiles(app: App) {
 			crumbsEl.appendChild(link);
 		}
 	};
+
+	const applyLocale = () => {
+		titleEl.textContent = t('filesTitle');
+		uploadBtn.textContent = t('upload');
+		renderCrumbs(currentPath);
+	};
+	applyLocale();
 
 	const load = async (path: string) => {
 		currentPath = path;
@@ -143,6 +147,7 @@ export function createFiles(app: App) {
 	closeBtn.addEventListener('click', () => drawer.classList.remove('open'));
 
 	return {
+		applyLocale,
 		updateConfig(next: FilesConfig) {
 			cfg = next;
 			uploadBtn.hidden = !cfg.upload;

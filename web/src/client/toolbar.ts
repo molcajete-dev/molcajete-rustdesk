@@ -20,13 +20,17 @@ export function setupToolbar(
 	const fsBtn = el<HTMLButtonElement>('fs-btn');
 	const menuBtn = el<HTMLButtonElement>('menu-btn');
 
-	roBadge.textContent = t('readOnly');
-	cadBtn.title = t('ctrlAltDel');
-	audioBtn.textContent = t('audioOn');
-	filesBtn.textContent = t('files');
-	statsBtn.textContent = t('stats');
-	fsBtn.textContent = t('fullscreen');
-	menuBtn.textContent = t('menu');
+	let audioActive = true;
+	const applyLocale = () => {
+		roBadge.textContent = t('readOnly');
+		cadBtn.title = t('ctrlAltDel');
+		audioBtn.textContent = audioActive ? t('audioOn') : t('audioOff');
+		filesBtn.textContent = t('files');
+		statsBtn.textContent = t('stats');
+		fsBtn.textContent = t('fullscreen');
+		menuBtn.textContent = t('menu');
+	};
+	applyLocale();
 
 	if (app.inIframe) {
 		menuBtn.hidden = false;
@@ -50,9 +54,9 @@ export function setupToolbar(
 	});
 	cadBtn.addEventListener('click', () => app.send(cmd.ctrlAltDel));
 	audioBtn.addEventListener('click', () => {
-		const active = opts.onToggleAudio();
-		audioBtn.textContent = active ? t('audioOn') : t('audioOff');
-		audioBtn.classList.toggle('on', active);
+		audioActive = opts.onToggleAudio();
+		audioBtn.textContent = audioActive ? t('audioOn') : t('audioOff');
+		audioBtn.classList.toggle('on', audioActive);
 	});
 	filesBtn.addEventListener('click', opts.onToggleFiles);
 	statsBtn.addEventListener('click', opts.onToggleStats);
@@ -66,6 +70,7 @@ export function setupToolbar(
 	menuBtn.addEventListener('click', () => emitOpenMenu());
 
 	return {
+		applyLocale,
 		updateHello(opts2: {
 			readOnly: boolean;
 			audio: boolean;
@@ -75,7 +80,7 @@ export function setupToolbar(
 			roBadge.hidden = !opts2.readOnly;
 			cadBtn.hidden = opts2.readOnly;
 			audioBtn.hidden = !opts2.audio;
-			audioBtn.classList.toggle('on', opts2.audio);
+			audioBtn.classList.toggle('on', opts2.audio && audioActive);
 			filesBtn.hidden = !opts2.canFiles;
 
 			if (opts2.displays && opts2.displays.available.length > 1) {

@@ -68,6 +68,9 @@
 				justify-content: center;
 				-webkit-font-smoothing: antialiased;
 			}
+			[hidden] {
+				display: none !important;
+			}
 			#surface {
 				position: relative;
 				outline: none;
@@ -400,13 +403,13 @@
 				</div>
 				<p id="auth-desc" class="auth-desc"></p>
 				<div id="auth-err" class="auth-err" hidden></div>
-				<form id="auth-form" class="auth-form" hidden>
+				<div id="auth-form" class="auth-form" hidden>
 					<input id="auth-input" class="auth-input" autocomplete="off" />
 					<div class="auth-actions">
 						<button id="auth-cancel-form" type="button" class="btn"></button>
-						<button id="auth-submit" type="submit" class="btn primary"></button>
+						<button id="auth-submit" type="button" class="btn primary"></button>
 					</div>
-				</form>
+				</div>
 				<div id="auth-wait-actions" class="auth-actions" hidden>
 					<button id="auth-cancel-wait" type="button" class="btn"></button>
 				</div>

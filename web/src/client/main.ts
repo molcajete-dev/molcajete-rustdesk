@@ -237,6 +237,11 @@ function main() {
 			}
 			if (msg.locale) {
 				setLocale(msg.locale);
+				toolbar.applyLocale();
+				files.applyLocale();
+				if (!ready && statusEl.style.display !== 'none') {
+					statusEl.textContent = t('connecting');
+				}
 			}
 		},
 		onDisconnect: () => {
