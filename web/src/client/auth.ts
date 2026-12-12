@@ -9,7 +9,7 @@ export function createAuthModal(app: App) {
 	const title = el('auth-title');
 	const desc = el('auth-desc');
 	const errEl = el('auth-err');
-	const form = el<HTMLFormElement>('auth-form');
+	const form = el('auth-form');
 	const input = el<HTMLInputElement>('auth-input');
 	const submit = el<HTMLButtonElement>('auth-submit');
 	const cancelForm = el<HTMLButtonElement>('auth-cancel-form');
@@ -25,8 +25,7 @@ export function createAuthModal(app: App) {
 	cancelForm.addEventListener('click', disconnect);
 	cancelWait.addEventListener('click', disconnect);
 
-	form.addEventListener('submit', (e) => {
-		e.preventDefault();
+	const handleSubmit = () => {
 		const value = input.value;
 		if (!value.trim()) return;
 		errEl.hidden = true;
@@ -36,6 +35,13 @@ export function createAuthModal(app: App) {
 			app.send(cmd.auth(value));
 		}
 		input.value = '';
+	};
+	submit.addEventListener('click', handleSubmit);
+	input.addEventListener('keydown', (e) => {
+		if (e.key === 'Enter') {
+			e.preventDefault();
+			handleSubmit();
+		}
 	});
 
 	return {

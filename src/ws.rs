@@ -157,6 +157,7 @@ async fn handle_ws(socket: WebSocket, session: Arc<ActiveSession>) {
         }
     };
 
+    let remote_addr = peer.remote_addr();
     let mut candidate_password = session.effective_password().await;
     let initial_login = build_login_request(
         &session.upstream,
@@ -165,6 +166,7 @@ async fn handle_ws(socket: WebSocket, session: Arc<ActiveSession>) {
         true,
         session.policy.effective_read_only(),
         ConnType::DefaultConn,
+        remote_addr,
     );
     if let Err(err) = peer.send_proto(&initial_login).await {
         metrics_guard.set_outcome("upstream_failed");
@@ -330,6 +332,7 @@ async fn handle_ws(socket: WebSocket, session: Arc<ActiveSession>) {
                             &text,
                             &session,
                             &session.upstream,
+                            remote_addr,
                             &hash,
                             authorized,
                             &mut candidate_password,
@@ -724,6 +727,7 @@ async fn handle_browser_text(
     text: &str,
     session: &ActiveSession,
     cfg: &UpstreamConfig,
+    remote_addr: Option<std::net::SocketAddr>,
     hash: &crate::proto::message::Hash,
     authorized: bool,
     candidate_password: &mut Option<String>,
@@ -751,6 +755,7 @@ async fn handle_browser_text(
                 true,
                 session.policy.effective_read_only(),
                 ConnType::DefaultConn,
+                remote_addr,
             );
             if let Some(message::Union::LoginRequest(ref mut lr)) = req.union {
                 lr.password = hash_password(&pw, &hash.salt, &hash.challenge);
